@@ -7,31 +7,26 @@ import { defaultInvitationContent, EVENT_KEY } from "./invitation-content";
 // Storage mode detection
 // ---------------------------------------------------------------------------
 
-// The Vercel Upstash integration can inject its variables under a custom
-// prefix (this project's are UPSTASH_REDIS_REST_KV_REST_API_URL / _TOKEN),
-// so accept every naming it produces, not only the plain ones.
-const REDIS_URL_VARS = [
-  "UPSTASH_REDIS_REST_URL",
-  "KV_REST_API_URL",
-  "UPSTASH_REDIS_REST_KV_REST_API_URL",
-];
-const REDIS_TOKEN_VARS = [
-  "UPSTASH_REDIS_REST_TOKEN",
-  "KV_REST_API_TOKEN",
-  "UPSTASH_REDIS_REST_KV_REST_API_TOKEN",
-];
-
-function firstEnv(names: string[]) {
-  for (const name of names) {
-    const value = process.env[name];
-    if (value) return value;
+// The Vercel Upstash integration injects its variables either plain
+// (KV_REST_API_URL / UPSTASH_REDIS_REST_URL) or under a custom prefix, e.g.
+// this project's former UPSTASH_REDIS_REST_KV_REST_API_URL. Plain names win;
+// otherwise take any prefixed match (never the read-only token).
+function findEnv(suffixes: string[]) {
+  for (const name of suffixes) {
+    if (process.env[name]) return process.env[name];
   }
-  return undefined;
+  const key = Object.keys(process.env).find(
+    (name) =>
+      !name.includes("READ_ONLY") &&
+      suffixes.some((suffix) => name.endsWith(`_${suffix}`)) &&
+      process.env[name],
+  );
+  return key ? process.env[key] : undefined;
 }
 
 function getRedisConfig() {
-  const url = firstEnv(REDIS_URL_VARS);
-  const token = firstEnv(REDIS_TOKEN_VARS);
+  const url = findEnv(["UPSTASH_REDIS_REST_URL", "KV_REST_API_URL"]);
+  const token = findEnv(["UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_TOKEN"]);
   return url && token ? { url, token } : null;
 }
 
