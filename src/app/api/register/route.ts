@@ -41,10 +41,25 @@ export async function POST(request: Request) {
       source: input.source,
     };
 
-    await saveRegistration(registration);
+    // A storage outage must not cost us the guest: if saving fails we still
+    // send the emails (the organizer copy is a record) and only error out
+    // when neither the save nor the emails went through.
+    let saved = true;
+    try {
+      await saveRegistration(registration);
+    } catch (error) {
+      saved = false;
+      console.error("Failed to save registration", error);
+    }
 
     try {
       const emailResult = await sendRegistrationEmails(content, registration);
+      if (!saved) {
+        console.error(
+          "Registration not stored; organizer email is the only record",
+          JSON.stringify(registration),
+        );
+      }
 
       return Response.json({
         registration,
@@ -58,6 +73,13 @@ export async function POST(request: Request) {
       });
     } catch (error) {
       console.error("Failed to send registration email", error);
+
+      if (!saved) {
+        return Response.json(
+          { error: "報名暫時無法送出，請稍後再試或直接聯繫邀請人。" },
+          { status: 500 },
+        );
+      }
 
       return Response.json(
         {

@@ -7,11 +7,36 @@ import { defaultInvitationContent, EVENT_KEY } from "./invitation-content";
 // Storage mode detection
 // ---------------------------------------------------------------------------
 
+// The Vercel Upstash integration can inject its variables under a custom
+// prefix (this project's are UPSTASH_REDIS_REST_KV_REST_API_URL / _TOKEN),
+// so accept every naming it produces, not only the plain ones.
+const REDIS_URL_VARS = [
+  "UPSTASH_REDIS_REST_URL",
+  "KV_REST_API_URL",
+  "UPSTASH_REDIS_REST_KV_REST_API_URL",
+];
+const REDIS_TOKEN_VARS = [
+  "UPSTASH_REDIS_REST_TOKEN",
+  "KV_REST_API_TOKEN",
+  "UPSTASH_REDIS_REST_KV_REST_API_TOKEN",
+];
+
+function firstEnv(names: string[]) {
+  for (const name of names) {
+    const value = process.env[name];
+    if (value) return value;
+  }
+  return undefined;
+}
+
+function getRedisConfig() {
+  const url = firstEnv(REDIS_URL_VARS);
+  const token = firstEnv(REDIS_TOKEN_VARS);
+  return url && token ? { url, token } : null;
+}
+
 export function getStorageMode(): "upstash" | "local" {
-  const url = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
-  const token =
-    process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
-  return url && token ? "upstash" : "local";
+  return getRedisConfig() ? "upstash" : "local";
 }
 
 export function hasPersistentStorageConfig(): boolean {
@@ -24,12 +49,9 @@ export function hasPersistentStorageConfig(): boolean {
 
 async function getRedis() {
   const { Redis } = await import("@upstash/redis");
-  return new Redis({
-    url: (process.env.UPSTASH_REDIS_REST_URL ||
-      process.env.KV_REST_API_URL) as string,
-    token: (process.env.UPSTASH_REDIS_REST_TOKEN ||
-      process.env.KV_REST_API_TOKEN) as string,
-  });
+  const config = getRedisConfig();
+  if (!config) throw new Error("Upstash Redis is not configured");
+  return new Redis(config);
 }
 
 // Namespaced per event so a new event starts clean (see EVENT_KEY).

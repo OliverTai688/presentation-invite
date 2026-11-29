@@ -59,6 +59,7 @@ type SubmitState =
       kind: "success";
       registration: Registration;
       coupon: { title: string; description: string; code: string };
+      emailSent: boolean;
     }
   | { kind: "error"; message: string };
 
@@ -382,6 +383,7 @@ export function InvitationExperience({ content }: { content: InvitationContent }
         kind: "success",
         registration: json.registration,
         coupon: json.coupon,
+        emailSent: Boolean(json.email?.attendeeEmailSent),
       });
 
       setTimeout(() => {
@@ -760,7 +762,11 @@ export function InvitationExperience({ content }: { content: InvitationContent }
                       </div>
                       <div>
                         <h2>報名成功！</h2>
-                        <p className={styles.receiptStatus}>確認信已寄出</p>
+                        <p className={styles.receiptStatus}>
+                          {submitState.emailSent
+                            ? "確認信已寄出"
+                            : "報名已完成，請截圖保存邀請序號"}
+                        </p>
                       </div>
                     </div>
 
