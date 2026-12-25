@@ -50,7 +50,19 @@ export type Registration = {
   referrerName: string;
   couponCode: string;
   source: string;
+  /** 同一個人用同一個信箱再報一次時，最後更新的時間。 */
+  updatedAt?: string;
+  /** 確認信沒有寄的原因；寄出去的不寫。 */
+  mail?: "limit" | "repeat" | "failed";
 };
+
+/** 報名欄位最多幾個字；表單和伺服器用同一份。 */
+export const registrationLimits = {
+  name: 40,
+  lineId: 60,
+  email: 160,
+  referrerName: 40,
+} as const;
 
 export const defaultInvitationContent: InvitationContent = {
   // NBSP keeps "從募資 2,000 萬" together; the zero-width space is the one

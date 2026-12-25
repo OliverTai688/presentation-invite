@@ -1,15 +1,12 @@
-import { isAdminAuthenticated } from "@/lib/admin-auth";
-import { getSystemStatus } from "@/lib/system-status";
+import { refuseNonAdmin } from "@/lib/admin-auth";
 import { getInvitationContent } from "@/lib/storage";
+import { getSystemStatus } from "@/lib/system-status";
 
 export const runtime = "nodejs";
 
-export async function GET() {
-  if (!(await isAdminAuthenticated())) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
+export async function GET(request: Request) {
+  const refused = await refuseNonAdmin(request);
+  if (refused) return refused;
 
-  const content = await getInvitationContent();
-
-  return Response.json(getSystemStatus(content));
+  return Response.json(await getSystemStatus(await getInvitationContent()));
 }

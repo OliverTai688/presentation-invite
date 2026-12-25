@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Image from "next/image";
 import {
   Save,
@@ -20,7 +20,7 @@ import styles from "./AdminEditor.module.css";
 // Auth gate
 // ---------------------------------------------------------------------------
 
-function LoginPanel({ onLogin }: { onLogin: (pwd: string) => void }) {
+function LoginPanel({ note, onLogin }: { note?: string; onLogin: () => void }) {
   const [pwd, setPwd] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -30,13 +30,16 @@ function LoginPanel({ onLogin }: { onLogin: (pwd: string) => void }) {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/admin/content", {
-        headers: { "x-admin-password": pwd },
+      const res = await fetch("/api/admin/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pwd }),
       });
       if (res.ok) {
-        onLogin(pwd);
+        onLogin();
       } else {
-        setError("密碼錯誤");
+        const json = await res.json().catch(() => ({}));
+        setError(json.error ?? "登入失敗，請稍後再試");
       }
     } catch {
       setError("網路錯誤，請稍後再試");
@@ -50,17 +53,20 @@ function LoginPanel({ onLogin }: { onLogin: (pwd: string) => void }) {
       <form className={styles.loginPanel} onSubmit={handleSubmit}>
         <div>
           <h1>後台管理</h1>
-          <p>請輸入管理員密碼以繼續</p>
+          <p>{note ?? "請輸入管理員密碼以繼續"}</p>
         </div>
         <input
           type="password"
+          name="password"
+          autoComplete="current-password"
+          aria-label="管理員密碼"
           placeholder="管理員密碼"
           value={pwd}
           onChange={(e) => setPwd(e.target.value)}
           autoFocus
           required
         />
-        {error && <p className={styles.error}>{error}</p>}
+        {error && <p className={styles.error} role="alert">{error}</p>}
         <button type="submit" disabled={loading}>
           {loading ? "驗證中…" : "登入"}
         </button>
@@ -111,6 +117,12 @@ function CheckList({ checks }: { checks: SystemCheck[] }) {
 // Registration list
 // ---------------------------------------------------------------------------
 
+const mailNotes = {
+  limit: "沒寄確認信：今天的信寄滿了",
+  repeat: "沒再寄確認信：這個信箱剛寄過",
+  failed: "確認信沒有寄成功",
+};
+
 function RegistrationList({ registrations }: { registrations: Registration[] }) {
   if (registrations.length === 0) {
     return <p style={{ color: "#9c9490", fontSize: "0.9rem" }}>尚無報名記錄。</p>;
@@ -126,7 +138,9 @@ function RegistrationList({ registrations }: { registrations: Registration[] }) 
           <code>{reg.couponCode}</code>
           <span style={{ fontSize: "0.8rem", color: "#9c9490" }}>
             {new Date(reg.createdAt).toLocaleString("zh-TW")}
+            {reg.updatedAt && `・${new Date(reg.updatedAt).toLocaleString("zh-TW")} 更新過`}
           </span>
+          {reg.mail && <span>{mailNotes[reg.mail]}</span>}
         </article>
       ))}
     </div>
@@ -146,53 +160,69 @@ type AdminData = {
   };
 };
 
-export function AdminEditor() {
-  const [password, setPassword] = useState<string | null>(null);
+export function AdminEditor({ signedInAtFirst }: { signedInAtFirst: boolean }) {
+  const [signedIn, setSignedIn] = useState(signedInAtFirst);
+  // 登入過期時，還沒儲存的修改留在畫面上，重新登入就接著改
+  const [unsaved, setUnsaved] = useState(false);
   const [data, setData] = useState<AdminData | null>(null);
   const [form, setForm] = useState<InvitationContent>(defaultInvitationContent);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
   const [saveError, setSaveError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [tab, setTab] = useState<"editor" | "registrations" | "system">("editor");
 
-  async function fetchData(pwd: string) {
+  const fetchData = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
-      const [contentRes, regsRes, statusRes] = await Promise.all([
-        fetch("/api/admin/content", { headers: { "x-admin-password": pwd } }),
-        fetch("/api/admin/registrations", { headers: { "x-admin-password": pwd } }),
-        fetch("/api/admin/status", { headers: { "x-admin-password": pwd } }),
-      ]);
-
-      if (!contentRes.ok) {
-        setPassword(null);
+      const answers = await Promise.all(
+        ["content", "registrations", "status"].map((name) => fetch(`/api/admin/${name}`)),
+      );
+      if (answers.some((res) => res.status === 401)) {
+        setSignedIn(false);
         return;
       }
+      if (answers.some((res) => !res.ok)) throw new Error();
 
-      const content = await contentRes.json();
-      const regsData = regsRes.ok ? await regsRes.json() : { registrations: [] };
-      const statusData = statusRes.ok
-        ? await statusRes.json()
-        : { checks: [], storageMode: "local" };
-
+      const [content, { registrations }, system] = await Promise.all(
+        answers.map((res) => res.json()),
+      );
       setForm(content);
-      setData({ content, registrations: regsData.registrations ?? [], system: statusData });
+      setData({ content, registrations, system });
     } catch {
-      // ignore
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    // 一開始就登入著的，打開頁面直接載入
+    if (signedInAtFirst) queueMicrotask(fetchData);
+  }, [signedInAtFirst, fetchData]);
+
+  function handleLogin() {
+    setSignedIn(true);
+    if (!unsaved) fetchData();
   }
 
-  function handleLogin(pwd: string) {
-    setPassword(pwd);
-    fetchData(pwd);
+  async function handleLogout() {
+    try {
+      const res = await fetch("/api/admin/session", { method: "DELETE" });
+      if (!res.ok && res.status !== 401) throw new Error();
+      setSignedIn(false);
+      setUnsaved(false);
+      setData(null);
+    } catch {
+      window.alert("沒有登出成功，請再按一次。");
+    }
   }
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (!password || saving) return;
+    if (saving) return;
     setSaving(true);
     setSaveMsg("");
     setSaveError("");
@@ -200,15 +230,16 @@ export function AdminEditor() {
     try {
       const res = await fetch("/api/admin/content", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-admin-password": password,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
       if (res.ok) {
+        setUnsaved(false);
         setSaveMsg("已儲存！");
         setTimeout(() => setSaveMsg(""), 3000);
+      } else if (res.status === 401) {
+        setUnsaved(true);
+        setSignedIn(false);
       } else {
         const json = await res.json().catch(() => ({}));
         setSaveError(json.error ?? "儲存失敗");
@@ -285,14 +316,28 @@ export function AdminEditor() {
     );
   }
 
-  if (!password) {
-    return <LoginPanel onLogin={handleLogin} />;
+  if (!signedIn) {
+    return (
+      <LoginPanel
+        note={unsaved ? "登入過期了。剛剛改的還在，登入後再按一次儲存。" : undefined}
+        onLogin={handleLogin}
+      />
+    );
   }
 
   if (loading || !data) {
     return (
       <div className={styles.centerShell}>
-        <p>載入中…</p>
+        {loadFailed ? (
+          <div className={styles.loginPanel}>
+            <p>資料沒有載入成功。</p>
+            <button type="button" onClick={fetchData}>
+              再試一次
+            </button>
+          </div>
+        ) : (
+          <p>載入中…</p>
+        )}
       </div>
     );
   }
@@ -317,19 +362,14 @@ export function AdminEditor() {
             </a>
           </span>
           <button
-            onClick={() => fetchData(password)}
+            onClick={fetchData}
             aria-label="重新整理"
             disabled={loading}
           >
             <RefreshCw size={15} className={loading ? styles.spin : ""} />
             重新整理
           </button>
-          <button
-            onClick={() => {
-              setPassword(null);
-              setData(null);
-            }}
-          >
+          <button onClick={handleLogout}>
             <LogOut size={15} />
             登出
           </button>

@@ -2,33 +2,13 @@ import fs from "fs";
 import path from "path";
 import type { InvitationContent, Registration } from "./invitation-content";
 import { defaultInvitationContent, EVENT_KEY } from "./invitation-content";
+import { logProblem } from "./log";
+import { getRedis, getRedisConfig } from "./redis";
+import { cleanAssetPath, cleanUrl } from "./validation";
 
 // ---------------------------------------------------------------------------
 // Storage mode detection
 // ---------------------------------------------------------------------------
-
-// The Vercel Upstash integration injects its variables either plain
-// (KV_REST_API_URL / UPSTASH_REDIS_REST_URL) or under a custom prefix, e.g.
-// this project's former UPSTASH_REDIS_REST_KV_REST_API_URL. Plain names win;
-// otherwise take any prefixed match (never the read-only token).
-function findEnv(suffixes: string[]) {
-  for (const name of suffixes) {
-    if (process.env[name]) return process.env[name];
-  }
-  const key = Object.keys(process.env).find(
-    (name) =>
-      !name.includes("READ_ONLY") &&
-      suffixes.some((suffix) => name.endsWith(`_${suffix}`)) &&
-      process.env[name],
-  );
-  return key ? process.env[key] : undefined;
-}
-
-function getRedisConfig() {
-  const url = findEnv(["UPSTASH_REDIS_REST_URL", "KV_REST_API_URL"]);
-  const token = findEnv(["UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_TOKEN"]);
-  return url && token ? { url, token } : null;
-}
 
 export function getStorageMode(): "upstash" | "local" {
   return getRedisConfig() ? "upstash" : "local";
@@ -36,17 +16,6 @@ export function getStorageMode(): "upstash" | "local" {
 
 export function hasPersistentStorageConfig(): boolean {
   return getStorageMode() === "upstash";
-}
-
-// ---------------------------------------------------------------------------
-// Upstash Redis helpers (only imported when configured)
-// ---------------------------------------------------------------------------
-
-async function getRedis() {
-  const { Redis } = await import("@upstash/redis");
-  const config = getRedisConfig();
-  if (!config) throw new Error("Upstash Redis is not configured");
-  return new Redis(config);
 }
 
 // Namespaced per event so a new event starts clean (see EVENT_KEY).
@@ -112,16 +81,39 @@ function appendLocalRegistration(registration: Registration) {
 // Public API
 // ---------------------------------------------------------------------------
 
+/** 存著的圖片和連結，讀出來時再檢查一次才拿去顯示。 */
+function safeToShow(content: InvitationContent): InvitationContent {
+  return {
+    ...content,
+    speakers: content.speakers.map((speaker) => ({
+      ...speaker,
+      photo: cleanAssetPath(speaker.photo),
+    })),
+    posterImagePath: cleanAssetPath(content.posterImagePath),
+    linkedinUrl: cleanUrl(content.linkedinUrl),
+    meetNuvaUrl: cleanUrl(content.meetNuvaUrl),
+  };
+}
+
 export async function getInvitationContent(): Promise<InvitationContent> {
+  return safeToShow(await readContent());
+}
+
+/** 公開頁用的內容：不帶主辦方的收件信箱。 */
+export async function getPublicInvitationContent(): Promise<InvitationContent> {
+  return { ...(await getInvitationContent()), organizerEmail: "" };
+}
+
+async function readContent(): Promise<InvitationContent> {
   if (getStorageMode() === "upstash") {
     try {
-      const redis = await getRedis();
+      const redis = getRedis();
       const stored = await redis.get<InvitationContent>(CONTENT_KEY);
       if (stored) {
         return { ...defaultInvitationContent, ...stored };
       }
     } catch (err) {
-      console.error("Failed to read from Upstash, falling back to local", err);
+      logProblem("Failed to read from Upstash, falling back to local", err);
     }
   }
   return readLocalContent();
@@ -132,11 +124,11 @@ export async function saveInvitationContent(
 ): Promise<void> {
   if (getStorageMode() === "upstash") {
     try {
-      const redis = await getRedis();
+      const redis = getRedis();
       await redis.set(CONTENT_KEY, content);
       return;
     } catch (err) {
-      console.error("Failed to write to Upstash, falling back to local", err);
+      logProblem("Failed to write to Upstash, falling back to local", err);
     }
   }
   writeLocalContent(content);
@@ -147,27 +139,39 @@ export async function saveRegistration(
 ): Promise<void> {
   if (getStorageMode() === "upstash") {
     try {
-      const redis = await getRedis();
+      const redis = getRedis();
       await redis.lpush(REGISTRATIONS_KEY, JSON.stringify(registration));
       return;
     } catch (err) {
-      console.error("Failed to write to Upstash, falling back to local", err);
+      logProblem("Failed to write to Upstash, falling back to local", err);
     }
   }
   appendLocalRegistration(registration);
 }
 
+/** 名單只往後加，不改舊的：同一筆報名後來更新過，就用最後一次的內容。 */
+function latestOnly(newestFirst: Registration[]) {
+  const latest = new Map<string, Registration>();
+  for (const entry of [...newestFirst].reverse()) {
+    // Map 換掉內容時位置不變，所以名單的順序還是第一次報名的順序
+    latest.set(entry.id, entry);
+  }
+  return [...latest.values()].reverse();
+}
+
 export async function getRegistrations(): Promise<Registration[]> {
   if (getStorageMode() === "upstash") {
     try {
-      const redis = await getRedis();
+      const redis = getRedis();
       const items = await redis.lrange<string>(REGISTRATIONS_KEY, 0, -1);
-      return items.map((item) =>
-        typeof item === "string" ? JSON.parse(item) : item,
-      ) as Registration[];
+      return latestOnly(
+        items.map((item) =>
+          typeof item === "string" ? JSON.parse(item) : item,
+        ) as Registration[],
+      );
     } catch (err) {
-      console.error("Failed to read from Upstash, falling back to local", err);
+      logProblem("Failed to read from Upstash, falling back to local", err);
     }
   }
-  return readLocalRegistrations();
+  return latestOnly(readLocalRegistrations().reverse()).reverse();
 }

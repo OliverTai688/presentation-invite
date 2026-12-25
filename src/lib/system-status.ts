@@ -1,5 +1,7 @@
 import type { InvitationContent } from "./invitation-content";
+import { isAdminConfigured, isAdminPasswordShort } from "./admin-auth";
 import { getEmailConfigStatus } from "./mailer";
+import { MAILS_PER_DAY, mailsSentToday } from "./mail-quota";
 import {
   getStorageMode,
   hasPersistentStorageConfig,
@@ -22,7 +24,8 @@ export type SystemStatus = {
   storageMode: "upstash" | "local";
 };
 
-export function getSystemStatus(content: InvitationContent): SystemStatus {
+export async function getSystemStatus(content: InvitationContent): Promise<SystemStatus> {
+  const mailsToday = await mailsSentToday();
   const email = getEmailConfigStatus();
   const storageMode = getStorageMode();
   const organizerEmailConfigured = Boolean(
@@ -68,12 +71,24 @@ export function getSystemStatus(content: InvitationContent): SystemStatus {
     },
     {
       key: "adminPassword",
-      label: "Admin Password Env",
-      ok: Boolean(process.env.INVITATION_ADMIN_PASSWORD),
+      label: "後台密碼",
+      ok: isAdminConfigured() && !isAdminPasswordShort(),
       required: false,
-      detail: process.env.INVITATION_ADMIN_PASSWORD
-        ? "已使用環境變數覆蓋預設密碼"
-        : "目前會使用原型預設密碼 123456",
+      detail: !isAdminConfigured()
+        ? "後台密碼還沒設定"
+        : isAdminPasswordShort()
+          ? "這組密碼比較短，建議換長一點"
+          : "已設定",
+    },
+    {
+      key: "mailQuota",
+      label: "今天寄出的信",
+      ok: mailsToday < MAILS_PER_DAY,
+      required: false,
+      detail:
+        mailsToday < MAILS_PER_DAY
+          ? `${mailsToday}／${MAILS_PER_DAY} 封`
+          : `今天已經寄滿 ${MAILS_PER_DAY} 封，之後的報名照收、不寄信，明天恢復`,
     },
     {
       key: "persistentStorage",
