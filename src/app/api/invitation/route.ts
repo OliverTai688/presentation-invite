@@ -1,12 +1,7 @@
-import { getInvitationContent, getStorageMode } from "@/lib/storage";
+import { getPublicInvitationContent } from "@/lib/storage";
 
 export const runtime = "nodejs";
 
 export async function GET() {
-  const content = await getInvitationContent();
-
-  return Response.json({
-    content,
-    storageMode: getStorageMode(),
-  });
+  return Response.json({ content: await getPublicInvitationContent() });
 }

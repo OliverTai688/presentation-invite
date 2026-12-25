@@ -1,41 +1,21 @@
+import { refuseNonAdmin } from "@/lib/admin-auth";
 import { getInvitationContent, saveInvitationContent } from "@/lib/storage";
-import { validateInvitationContent } from "@/lib/validation";
+import { parseJsonRequest, validateInvitationContent } from "@/lib/validation";
 
 export const runtime = "nodejs";
 
-const DEFAULT_PASSWORD = "123456";
-
-function checkAuth(request: Request): boolean {
-  const pwd =
-    request.headers.get("x-admin-password") ??
-    new URL(request.url).searchParams.get("password") ??
-    "";
-  const expected =
-    process.env.INVITATION_ADMIN_PASSWORD || DEFAULT_PASSWORD;
-  return pwd === expected;
-}
-
 export async function GET(request: Request) {
-  if (!checkAuth(request)) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  const content = await getInvitationContent();
-  return Response.json(content);
+  const refused = await refuseNonAdmin(request);
+  if (refused) return refused;
+
+  return Response.json(await getInvitationContent());
 }
 
 export async function POST(request: Request) {
-  if (!checkAuth(request)) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const refused = await refuseNonAdmin(request);
+  if (refused) return refused;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON" }, { status: 400 });
-  }
-
-  const result = validateInvitationContent(body);
+  const result = validateInvitationContent(await parseJsonRequest(request));
   if (!result.ok) {
     return Response.json({ error: result.error }, { status: 400 });
   }

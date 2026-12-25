@@ -33,6 +33,7 @@ import {
 import confetti from "canvas-confetti";
 import {
   plainTitle,
+  registrationLimits,
   speakerNames,
   type InvitationContent,
   type Registration,
@@ -50,16 +51,16 @@ import styles from "./InvitationExperience.module.css";
 type RegistrationPayload = Pick<
   Registration,
   "name" | "lineId" | "email" | "referrerName"
-> & { source: string };
+> & { source: string; extra: string };
 
 type SubmitState =
   | { kind: "idle" }
   | { kind: "loading" }
   | {
       kind: "success";
-      registration: Registration;
+      registration: Pick<Registration, "name">;
       coupon: { title: string; description: string; code: string };
-      emailSent: boolean;
+      status: string;
     }
   | { kind: "error"; message: string };
 
@@ -149,6 +150,16 @@ function downloadIcs(content: InvitationContent) {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+/** 報名完成後，標題下面那一句。 */
+function receiptStatus(json: {
+  updated?: boolean;
+  email?: { attendeeEmailSent?: boolean };
+}) {
+  if (json.email?.attendeeEmailSent) return "確認信已寄出";
+  if (json.updated) return "資料已更新，邀請序號不變";
+  return "報名已完成，請截圖保存邀請序號";
 }
 
 /** Native share sheet on phones; copies the link everywhere else. */
@@ -355,6 +366,7 @@ export function InvitationExperience({ content }: { content: InvitationContent }
       email: String(data.get("email") ?? ""),
       referrerName: String(data.get("referrerName") ?? ""),
       source: "public-invitation",
+      extra: String(data.get("extra") ?? ""),
     };
 
     setSubmitState({ kind: "loading" });
@@ -383,7 +395,7 @@ export function InvitationExperience({ content }: { content: InvitationContent }
         kind: "success",
         registration: json.registration,
         coupon: json.coupon,
-        emailSent: Boolean(json.email?.attendeeEmailSent),
+        status: receiptStatus(json),
       });
 
       setTimeout(() => {
@@ -664,6 +676,7 @@ export function InvitationExperience({ content }: { content: InvitationContent }
                     <input
                       id={nameId}
                       name="name"
+                      maxLength={registrationLimits.name}
                       type="text"
                       placeholder="您的姓名"
                       autoComplete="name"
@@ -679,6 +692,7 @@ export function InvitationExperience({ content }: { content: InvitationContent }
                     <input
                       id={lineId}
                       name="lineId"
+                      maxLength={registrationLimits.lineId}
                       type="text"
                       placeholder="您的 LINE ID"
                       autoComplete="off"
@@ -694,6 +708,7 @@ export function InvitationExperience({ content }: { content: InvitationContent }
                     <input
                       id={emailId}
                       name="email"
+                      maxLength={registrationLimits.email}
                       type="email"
                       placeholder="your@email.com"
                       autoComplete="email"
@@ -709,11 +724,22 @@ export function InvitationExperience({ content }: { content: InvitationContent }
                     <input
                       id={referrerId}
                       name="referrerName"
+                      maxLength={registrationLimits.referrerName}
                       type="text"
                       placeholder="介紹您來的朋友姓名"
                       autoComplete="off"
                     />
                   </label>
+
+                  {/* 看不到、也按不到的欄位，只有自動填表的程式會填 */}
+                  <input
+                    name="extra"
+                    type="text"
+                    className={styles.unseen}
+                    tabIndex={-1}
+                    autoComplete="off"
+                    aria-hidden="true"
+                  />
 
                   {submitState.kind === "error" && (
                     <p className={styles.errorMessage} role="alert">
@@ -763,9 +789,7 @@ export function InvitationExperience({ content }: { content: InvitationContent }
                       <div>
                         <h2>報名成功！</h2>
                         <p className={styles.receiptStatus}>
-                          {submitState.emailSent
-                            ? "確認信已寄出"
-                            : "報名已完成，請截圖保存邀請序號"}
+                          {submitState.status}
                         </p>
                       </div>
                     </div>

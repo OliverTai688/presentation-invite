@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --import ./test/setup.mjs --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "@paper-design/shaders-react": "^0.0.77",

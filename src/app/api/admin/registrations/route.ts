@@ -1,23 +1,11 @@
+import { refuseNonAdmin } from "@/lib/admin-auth";
 import { getRegistrations } from "@/lib/storage";
 
 export const runtime = "nodejs";
 
-const DEFAULT_PASSWORD = "123456";
-
-function checkAuth(request: Request): boolean {
-  const pwd =
-    request.headers.get("x-admin-password") ??
-    new URL(request.url).searchParams.get("password") ??
-    "";
-  const expected =
-    process.env.INVITATION_ADMIN_PASSWORD || DEFAULT_PASSWORD;
-  return pwd === expected;
-}
-
 export async function GET(request: Request) {
-  if (!checkAuth(request)) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  const registrations = await getRegistrations();
-  return Response.json({ registrations });
+  const refused = await refuseNonAdmin(request);
+  if (refused) return refused;
+
+  return Response.json({ registrations: await getRegistrations() });
 }

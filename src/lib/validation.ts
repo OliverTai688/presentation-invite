@@ -1,5 +1,6 @@
 import {
   defaultInvitationContent,
+  registrationLimits,
   type InvitationContent,
   type Speaker,
 } from "./invitation-content";
@@ -16,7 +17,9 @@ export type ValidationResult<T> =
   | { ok: true; value: T }
   | { ok: false; error: string };
 
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// 只收單一個普通的信箱：逗號、角括號會被寄信程式當成很多個收件人。
+const emailPattern =
+  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}$/i;
 
 function cleanText(value: unknown, maxLength: number) {
   if (typeof value !== "string") {
@@ -34,7 +37,7 @@ function cleanMultiline(value: unknown, maxLength: number) {
   return value.replace(/\r\n/g, "\n").trim().slice(0, maxLength);
 }
 
-function cleanUrl(value: unknown, maxLength = 300) {
+export function cleanUrl(value: unknown, maxLength = 300) {
   const text = cleanText(value, maxLength);
 
   if (!text) {
@@ -55,12 +58,35 @@ function cleanIsoDateTime(value: unknown, fallback: string) {
   return text && !Number.isNaN(Date.parse(text)) ? text : fallback;
 }
 
-export async function parseJsonRequest(request: Request) {
+/** 讀 JSON；太大、格式不對或不是 JSON 都當作沒有內容。 */
+export async function parseJsonRequest(request: Request, maxBytes = 64 * 1024) {
+  if (!request.headers.get("content-type")?.includes("application/json")) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
-    return await request.json();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
   } catch {
     return null;
   }
+}
+
+/** 一行純文字：看不見的控制字元拿掉，太長就回傳 null。 */
+function shortText(value: unknown, maxLength: number) {
+  if (typeof value !== "string") return "";
+  const text = value.replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
+  return text.length <= maxLength ? text : null;
 }
 
 export function validateRegistrationInput(
@@ -69,11 +95,30 @@ export function validateRegistrationInput(
   const payload =
     input && typeof input === "object" ? (input as Record<string, unknown>) : {};
 
-  const name = cleanText(payload.name, 80);
-  const lineId = cleanText(payload.lineId, 80);
-  const email = cleanText(payload.email, 160).toLowerCase();
-  const referrerName = cleanText(payload.referrerName ?? payload.referrer, 80);
+  const name = shortText(payload.name, registrationLimits.name);
+  const lineId = shortText(payload.lineId, registrationLimits.lineId);
+  const email = shortText(payload.email, registrationLimits.email)?.toLowerCase() ?? null;
+  const referrerName = shortText(
+    payload.referrerName ?? payload.referrer,
+    registrationLimits.referrerName,
+  );
   const source = cleanText(payload.source, 80) || "public-invitation";
+
+  if (name === null) {
+    return { ok: false, error: `姓名請在 ${registrationLimits.name} 個字以內。` };
+  }
+
+  if (lineId === null) {
+    return { ok: false, error: `LINE ID 請在 ${registrationLimits.lineId} 個字以內。` };
+  }
+
+  if (email === null) {
+    return { ok: false, error: `Email 請在 ${registrationLimits.email} 個字以內。` };
+  }
+
+  if (referrerName === null) {
+    return { ok: false, error: `推薦人請在 ${registrationLimits.referrerName} 個字以內。` };
+  }
 
   if (name.length < 2) {
     return { ok: false, error: "請填寫報名姓名。" };
@@ -112,10 +157,12 @@ function toLineList(value: unknown): unknown[] {
 }
 
 // Only same-origin asset paths, so admin edits cannot point images off-site.
-function cleanAssetPath(value: unknown, maxLength = 220) {
+export function cleanAssetPath(value: unknown, maxLength = 220) {
   const text = cleanText(value, maxLength);
-  return text.startsWith("/") && !text.startsWith("//") ? text : "";
+  return /^\/(?!\/)[^\\?#<>"]*$/.test(text) && !text.includes("..") ? text : "";
 }
+
+const filled = (value: unknown) => typeof value === "string" && value.trim() !== "";
 
 function cleanSpeakers(value: unknown): Speaker[] {
   if (!Array.isArray(value)) {
@@ -182,6 +229,20 @@ export function validateInvitationContent(
 
   if (!content.eventTitle || content.speakers.length === 0 || !content.topic) {
     return { ok: false, error: "活動標題、講者姓名與主題為必填。" };
+  }
+
+  const photoRefused = (Array.isArray(payload.speakers) ? payload.speakers : []).some(
+    (speaker) => filled(speaker?.name) && filled(speaker?.photo) && !cleanAssetPath(speaker.photo),
+  );
+  if (photoRefused || (filled(payload.posterImagePath) && !cleanAssetPath(payload.posterImagePath))) {
+    return { ok: false, error: "圖片只收站內的路徑，例如 /speakers/xxx.jpg。" };
+  }
+
+  if (
+    (filled(payload.linkedinUrl) && !content.linkedinUrl) ||
+    (filled(payload.meetNuvaUrl) && !content.meetNuvaUrl)
+  ) {
+    return { ok: false, error: "連結要用 https:// 或 http:// 開頭。" };
   }
 
   if (content.organizerEmail && !emailPattern.test(content.organizerEmail)) {
